@@ -13,7 +13,7 @@
 2. 逐帧解码 / 编码用 ``container.demux([视频流, 音频流])`` 的写法：
    视频包解码后重编码，音频包直接把 ``packet.stream`` 换成输出流再 mux，
    这样音视频时间戳能自然对齐。
-3. ``yuv420p`` 要求宽高都是偶数，所以输出分辨率一律向下取偶。
+3. 缩小时按 ``yuv420p`` 向下取偶，原尺寸奇数边使用 ``yuv444p``。
 4. 先写 ``xxx.part`` 再 ``replace`` 成正式文件，中途失败不会留下半个坏文件。
 """
 
@@ -410,6 +410,15 @@ def remux(
     )
 
 
+def _repair_pts(pts: int | None, previous: int | None, step: int, start: int) -> int:
+    """保留有效的显示时间戳，仅为缺失、重复或倒退的帧补一个帧间隔。"""
+    if previous is None:
+        return start if pts is None else pts
+    if pts is None or pts <= previous:
+        return previous + step
+    return pts
+
+
 def _run(
     src: Path,
     temp: Path,
@@ -429,7 +438,9 @@ def _run(
 
         src_width = int(vstream_in.codec_context.width)
         src_height = int(vstream_in.codec_context.height)
-        width, height = even_size(spec.target_size or (src_width, src_height))
+        source_size = (src_width, src_height)
+        original_size = spec.target_size == source_size
+        width, height = source_size if original_size else even_size(spec.target_size or source_size)
         if spec.target_size and (width, height) != tuple(spec.target_size):
             notes.append(f"为满足编码要求已把分辨率调整为 {width}×{height}")
         if total == 0:
@@ -494,7 +505,17 @@ def _run(
             )
             vstream_out.width = width
             vstream_out.height = height
-            vstream_out.pix_fmt = "yuv420p"
+            pixel_format = "yuv444p" if width % 2 or height % 2 else "yuv420p"
+            vstream_out.pix_fmt = pixel_format
+            # 可变帧率容器沿用源时间基，避免按平均帧率取整时合并相邻 PTS。
+            format_flags = av.format.Flags(out.format.flags)
+            if vstream_in.time_base and av.format.Flags.variable_fps in format_flags:
+                vstream_out.codec_context.time_base = vstream_in.time_base
+            # 在编码器的时间基上检查递增性，避免修复后再次舍入出重复值。
+            clock = vstream_out.codec_context.time_base or 1 / (rate or Fraction(24))
+            step = max(1, round(1 / (rate * clock))) if rate else 1
+            start = round((vstream_in.start_time or 0) * (vstream_in.time_base or clock) / clock)
+            previous_pts: int | None = None
             if spec.video_bitrate:
                 vstream_out.bit_rate = int(spec.video_bitrate)
 
@@ -535,9 +556,8 @@ def _run(
             last_percent = -1
             for packet in container.demux(demux_streams):
                 token.raise_if_cancelled()
-                if packet.dts is None:
-                    continue
                 if packet.stream.index == vstream_in.index:
+                    # 最后的空包会让解码器交出缓存中的 B 帧，也要送入解码器。
                     for decoded in packet.decode():
                         if not isinstance(decoded, av.VideoFrame):
                             continue
@@ -546,8 +566,15 @@ def _run(
                             if (width, height) != (decoded.width, decoded.height)
                             else decoded
                         )
-                        if source_frame.format.name != "yuv420p":
-                            source_frame = source_frame.reformat(format="yuv420p")
+                        if source_frame.format.name != pixel_format:
+                            source_frame = source_frame.reformat(format=pixel_format)
+                        if original_size:
+                            pts = source_frame.pts
+                            if pts is not None and source_frame.time_base:
+                                pts = round(pts * source_frame.time_base / clock)
+                            previous_pts = _repair_pts(pts, previous_pts, step, start)
+                            source_frame.pts = previous_pts
+                            source_frame.time_base = clock
                         for out_packet in vstream_out.encode(source_frame):
                             out.mux(out_packet)
                         done += 1
@@ -555,7 +582,7 @@ def _run(
                         if percent != last_percent:
                             last_percent = percent
                             progress(percent)
-                elif astream_out is not None and not audio_broken:
+                elif packet.dts is not None and astream_out is not None and not audio_broken:
                     try:
                         if resampler is not None:
                             for decoded_audio in packet.decode():

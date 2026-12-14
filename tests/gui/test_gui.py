@@ -110,12 +110,18 @@ def test_compress_panel_validation(qapp, tmp_dir) -> None:
     panel.unit_input.setCurrentIndex(0)  # KB
     panel.value_input.setValue(min(1024.0, size / 1024 * 2))
     error = panel.validation_error()
-    assert error is not None and "小于原文件" in error
+    assert error is not None and "不能超过原文件" in error
     assert not panel.action_button.isEnabled()
 
     # 数值为 0 → 不可点
     panel.value_input.setValue(0.0)
     assert panel.validation_error() is not None
+    panel.original_size.setChecked(True)
+    assert panel.target_bytes == size
+    assert panel.action_button.isEnabled()
+    assert "原样复制" in panel.ratio_label.text()
+    panel.original_size.setChecked(False)
+    assert not panel.action_button.isEnabled()
 
 
 def test_compress_panel_rejects_wrong_kind(qapp, tmp_dir) -> None:
@@ -135,7 +141,7 @@ def test_compress_panel_rejects_wrong_kind(qapp, tmp_dir) -> None:
 
 
 def test_resize_panel_validation(qapp, tmp_dir) -> None:
-    """缩放面板：宽高必须都小于原分辨率。"""
+    """缩放面板允许保留一边或原分辨率。"""
     feature = feature_registry.find_feature("resize")
     assert feature is not None
     panel = feature.panel_factory(feature)
@@ -150,7 +156,11 @@ def test_resize_panel_validation(qapp, tmp_dir) -> None:
     assert panel.validation_error() is not None
     panel.width_input.setValue(400)
     panel.height_input.setValue(600)
-    assert panel.validation_error() is not None
+    assert panel.validation_error() is None
+    panel.original_button.click()
+    assert panel.target_size == (800, 600)
+    assert panel.action_button.isEnabled()
+    assert "复制" in panel.hint_label.text()
 
 
 def test_frames_panel_validation(qapp, tmp_dir) -> None:

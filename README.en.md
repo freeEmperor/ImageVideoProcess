@@ -8,6 +8,10 @@ A local Windows 11 image/video processing desktop application with a PySide6 GUI
 
 Image/video compression, downscaling, frame extraction, image/video cropping, format conversion, audio extraction, and six classical image upscaling methods (2×/3×/4×). Existing validation, progress, cancellation and feature-switch confirmation are retained.
 
+- **Compression** accepts targets up to the input size. Select **原文件大小** to use the exact byte count without rounding. An equal target creates a byte-for-byte copy named `name_compressed.ext`.
+- **Resize** accepts dimensions up to the source width and height. Click **原分辨率** or enter both original dimensions to copy an image unchanged or re-encode a video at its original resolution. Valid frame timings are preserved and missing, duplicate or backward presentation timestamps are repaired. The output size in bytes may change.
+- Resize outputs use `name_WIDTHxHEIGHT.ext`. Downscaled video dimensions are rounded down to even values. Existing filenames receive a numeric suffix to prevent overwrites.
+
 Image cropping respects EXIF orientation and exports transparent PNG files (`name_cut.png`). Video cropping exports `name_cut.mp4` with the selected time range and audio. Source runs save to the repository's `processed/`; packaged runs save beside the executable.
 
 ## Run and maintain

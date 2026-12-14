@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QLabel,
+    QPushButton,
     QSpinBox,
     QWidget,
 )
@@ -28,7 +29,7 @@ _DEFAULT_HEIGHT = 720
     key="resize",
     title="图片视频缩放",
     subtitle="缩放到指定分辨率",
-    description="缩放到指定分辨率；目标宽、高都必须小于原分辨率（只做缩小）",
+    description="目标宽高不能超过原尺寸。选择原分辨率时，图片原样复制，视频重新编码并校正时间戳。",
     icon="fa5s.expand-arrows-alt",
     order=20,
 )
@@ -69,18 +70,22 @@ class ResizePanel(FeaturePanel):
 
         self.origin_label = QLabel("载入文件后显示原分辨率")
         self.origin_label.setObjectName("hint")
+        self.original_button = QPushButton("原分辨率")
+        self.original_button.setEnabled(False)
+        self.original_button.clicked.connect(self._use_original_size)
 
         grid.addWidget(width_label, 0, 0)
         grid.addWidget(self.width_input, 0, 1)
         grid.addWidget(height_label, 0, 2)
         grid.addWidget(self.height_input, 0, 3)
+        grid.addWidget(self.original_button, 0, 4)
         grid.addWidget(self.origin_label, 1, 0, 1, 5)
-        grid.setColumnStretch(4, 1)
+        grid.setColumnStretch(5, 1)
         return card
 
     # -------------------------------------------------------------- 校验
     def validation_error(self) -> str | None:
-        """宽高必须是正整数，且都小于原分辨率。"""
+        """宽高必须是正整数，且均不能超过原尺寸。"""
         base = super().validation_error()
         if base:
             return base
@@ -117,15 +122,18 @@ class ResizePanel(FeaturePanel):
         self._refresh_preview()
         self.refresh_validation()
 
+    def _use_original_size(self) -> None:
+        if self.info:
+            self.width_input.setValue(self.info.width)
+            self.height_input.setValue(self.info.height)
+
     def on_source_changed(self) -> None:
         """载入新文件后把输入框预填成原分辨率的一半，并提示原尺寸。"""
         info = self.info
         if info is None:
             return
-        self.origin_label.setText(
-            f"原分辨率 {info.resolution_text}，目标宽高都必须小于它（例如 "
-            f"{max(1, info.width // 2)} × {max(1, info.height // 2)}）"
-        )
+        self.original_button.setEnabled(True)
+        self.origin_label.setText(f"原分辨率 {info.resolution_text}")
         # 程序预填默认值不算「用户修改」
         with self.mute_dirty():
             self.width_input.blockSignals(True)
@@ -138,6 +146,7 @@ class ResizePanel(FeaturePanel):
 
     def reset_parameters(self) -> None:
         """恢复默认宽高。"""
+        self.original_button.setEnabled(False)
         self.width_input.setValue(_DEFAULT_WIDTH)
         self.height_input.setValue(_DEFAULT_HEIGHT)
         self.origin_label.setText("载入文件后显示原分辨率")
@@ -149,11 +158,20 @@ class ResizePanel(FeaturePanel):
         if info is None:
             return
         width, height = self.target_size
-        if width >= info.width or height >= info.height:
+        if width > info.width or height > info.height:
             self.set_hint("")
             return
-        ratio = width / info.width * 100
+        if (width, height) == (info.width, info.height):
+            self.set_hint(
+                "保留原分辨率，重新编码并校正帧时间戳" if info.kind == "video" else "原样复制图片"
+            )
+            return
         even_note = ""
-        if width % 2 or height % 2:
+        if info.kind == "video" and (width % 2 or height % 2):
             even_note = "（视频输出时宽高会向下取偶）"
-        self.set_hint(f"{info.resolution_text} → {width} × {height}，约 {ratio:.1f}%{even_note}")
+        ratio = width / info.width * 100
+        if width * info.height == height * info.width:
+            scale = f"约 {ratio:.1f}%"
+        else:
+            scale = f"宽 {ratio:.1f}%，高 {height / info.height * 100:.1f}%"
+        self.set_hint(f"{info.resolution_text} → {width} × {height}，{scale}{even_note}")

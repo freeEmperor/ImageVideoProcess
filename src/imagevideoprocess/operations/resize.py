@@ -1,6 +1,6 @@
 """缩放：把图片或视频缩放到指定分辨率。
 
-规则（来自需求）：**目标宽、高都必须小于原分辨率**，也就是只允许缩小。
+目标宽高不能超过原尺寸。原尺寸图片直接复制，原尺寸视频重新编码并校正时间戳。
 
 输出命名：``原名_宽x高.扩展名``（宽高为**实际输出**的尺寸，可能因编码要求取偶），
 落在 ``processed`` 目录下。
@@ -17,7 +17,8 @@ from imagevideoprocess.core.progress import CancelToken, ProgressFn, noop_progre
 from imagevideoprocess.core.result import ProcessResult
 from imagevideoprocess.media.image_ops import pil_format_for, save_image
 from imagevideoprocess.media.media_info import probe, register_image_plugins
-from imagevideoprocess.media.video_ops import TranscodeSpec, analyze, transcode
+from imagevideoprocess.media.video_ops import TranscodeSpec, analyze, even_size, transcode
+from imagevideoprocess.operations._copy import copy_original
 from imagevideoprocess.runtime.paths import processed_dir, unique_path
 
 #: 视频缩放的编码质量（CRF 越小越好，18 接近视觉无损）
@@ -28,15 +29,13 @@ def validate_size(info_width: int, info_height: int, width: int, height: int) ->
     """校验目标分辨率。
 
     Raises:
-        InvalidParameterError: 参数不是正整数或没有小于原分辨率。
+        InvalidParameterError: 参数不是正整数或超过原分辨率。
     """
     for name, value in (("宽", width), ("高", height)):
         if value <= 0:
             raise InvalidParameterError(f"{name}必须是大于 0 的整数")
-    if width >= info_width or height >= info_height:
-        raise InvalidParameterError(
-            f"目标分辨率需小于原分辨率（当前 {info_width}×{info_height}），本工具只做缩小"
-        )
+    if width > info_width or height > info_height:
+        raise InvalidParameterError(f"目标宽高不能超过原分辨率（当前 {info_width}×{info_height}）")
 
 
 def resize_image(
@@ -55,6 +54,8 @@ def resize_image(
     if info.kind != "image":
         raise InvalidParameterError("该文件不是图片")
     validate_size(info.width, info.height, width, height)
+    if (width, height) == (info.width, info.height):
+        return copy_original(info, out_dir, f"{width}x{height}", "缩放", token, progress)
 
     register_image_plugins()
     fmt = pil_format_for(src.suffix) or (info.format or "").upper()
@@ -111,9 +112,10 @@ def resize_video(
     folder = Path(out_dir) if out_dir else processed_dir()
     folder.mkdir(parents=True, exist_ok=True)
 
-    # 编码要求宽高为偶数：先算实际输出尺寸，再据此命名
-    actual_width = max(2, width - width % 2)
-    actual_height = max(2, height - height % 2)
+    original_size = (width, height) == streams.resolution
+    actual_width, actual_height = (
+        streams.resolution if original_size else even_size((width, height))
+    )
     dest = unique_path(folder / f"{src.stem}_{actual_width}x{actual_height}{suffix}")
 
     outcome = transcode(
@@ -131,6 +133,8 @@ def resize_video(
     )
 
     note = f"{info.resolution_text} → {actual_width}×{actual_height}"
+    if original_size:
+        note = f"保留原分辨率 {info.resolution_text}，已整理 {outcome.frames_written} 帧的时间戳"
     if (actual_width, actual_height) != (width, height):
         note += "（宽高已取偶）"
     if outcome.note:

@@ -5,7 +5,8 @@ from __future__ import annotations
 import pytest
 from media_factory import make_image, make_video
 
-from imagevideoprocess.core.errors import InvalidParameterError
+from imagevideoprocess.core.errors import Cancelled, InvalidParameterError
+from imagevideoprocess.core.progress import CancelToken
 from imagevideoprocess.media import media_info
 from imagevideoprocess.operations import compress
 
@@ -48,10 +49,39 @@ def test_compress_png_by_palette(tmp_dir) -> None:
 
 
 def test_compress_rejects_larger_target(tmp_dir) -> None:
-    """期望体积必须小于原文件。"""
+    """期望体积不能超过原文件。"""
     src = make_image(tmp_dir / "photo.jpg", size=(320, 240))
     with pytest.raises(InvalidParameterError):
         compress.compress_image(src, src.stat().st_size * 2, out_dir=tmp_dir / "out")
+
+
+@pytest.mark.parametrize("filename", ["photo.jpg", "clip.mp4"])
+def test_equal_target_copies_original(tmp_dir, filename) -> None:
+    src = tmp_dir / filename
+    if src.suffix == ".mp4":
+        make_video(src, seconds=0.5)
+    else:
+        make_image(src)
+    target = src.stat().st_size
+    folder = tmp_dir / "out"
+    first = compress.compress(src, target, out_dir=folder)
+    second = compress.compress(src, target, out_dir=folder)
+    assert first.outputs[0].name == f"{src.stem}_compressed{src.suffix}"
+    assert second.outputs[0].name == f"{src.stem}_compressed_1{src.suffix}"
+    assert first.outputs[0].read_bytes() == second.outputs[0].read_bytes() == src.read_bytes()
+    with pytest.raises(InvalidParameterError):
+        compress.compress(src, target + 1, out_dir=folder)
+
+
+def test_equal_target_cancel_cleans_partial_copy(tmp_dir) -> None:
+    src = make_image(tmp_dir / "photo.jpg")
+    folder = tmp_dir / "out"
+    token = CancelToken()
+    with pytest.raises(Cancelled):
+        compress.compress(
+            src, src.stat().st_size, out_dir=folder, cancel=token, progress=lambda _: token.cancel()
+        )
+    assert not list(folder.iterdir())
 
 
 def test_compress_video_hits_target(tmp_dir) -> None:
@@ -96,9 +126,6 @@ def test_compress_output_not_overwritten(tmp_dir) -> None:
 
 def test_compress_cancel(tmp_dir) -> None:
     """取消令牌生效后立刻抛 Cancelled。"""
-    from imagevideoprocess.core.errors import Cancelled
-    from imagevideoprocess.core.progress import CancelToken
-
     src = make_image(tmp_dir / "photo.jpg", size=(800, 600))
     token = CancelToken()
     token.cancel()

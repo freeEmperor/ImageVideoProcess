@@ -5,7 +5,7 @@
 - 视频：按目标体积反推视频码率（扣掉音频占用），用 H.264 重新编码；
   若第一遍超了目标，按实际结果修正码率再压一遍。
 
-输出命名：``原名_compressed.扩展名``，落在 ``processed`` 目录下。
+目标等于源文件大小时原样复制。输出命名：``原名_compressed.扩展名``。
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from imagevideoprocess.media.video_ops import (
     can_encode_aac,
     transcode,
 )
+from imagevideoprocess.operations._copy import copy_original
 from imagevideoprocess.runtime.paths import processed_dir, unique_path
 
 #: 输出文件名后缀标记
@@ -142,8 +143,12 @@ def compress_image(
     token = cancel or CancelToken()
     src = Path(source)
     info = probe(src)
-    if target_bytes >= info.size_bytes:
-        raise InvalidParameterError("期望大小必须小于原文件大小")
+    if info.kind != "image":
+        raise InvalidParameterError("该文件不是图片，无法按体积压缩")
+    if not 0 < target_bytes <= info.size_bytes:
+        raise InvalidParameterError("期望大小必须大于 0 且不能超过原文件大小")
+    if target_bytes == info.size_bytes:
+        return copy_original(info, out_dir, SUFFIX_TAG, "压缩", token, progress)
 
     register_image_plugins()
     with Image.open(src) as handle:
@@ -210,8 +215,10 @@ def compress_video(
     info = probe(src)
     if info.kind != "video":
         raise InvalidParameterError("该文件不是视频，无法按体积压缩")
-    if target_bytes >= info.size_bytes:
-        raise InvalidParameterError("期望大小必须小于原文件大小")
+    if not 0 < target_bytes <= info.size_bytes:
+        raise InvalidParameterError("期望大小必须大于 0 且不能超过原文件大小")
+    if target_bytes == info.size_bytes:
+        return copy_original(info, out_dir, SUFFIX_TAG, "压缩", token, progress)
 
     streams = analyze(src)
     if not streams.duration or streams.duration <= 0:
