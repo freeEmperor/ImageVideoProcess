@@ -179,6 +179,9 @@ def crop_video(
                 pixel_format,
                 "-fps_mode",
                 "passthrough",
+                # 沿用源时间基，避免变帧率录屏中相邻帧被舍入到同一时刻。
+                "-enc_time_base:v",
+                "demux",
                 "-c:a",
                 "aac",
                 "-movflags",

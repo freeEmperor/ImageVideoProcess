@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from fractions import Fraction
+
 import av
+import numpy as np
 import pytest
 from media_factory import make_video
 from PIL import ImageChops, ImageStat
@@ -30,6 +33,33 @@ def test_crop_video(tmp_dir, with_audio: bool) -> None:
         assert bool(output.streams.audio) == with_audio
         first = next(output.decode(video))
     assert max(ImageStat.Stat(ImageChops.difference(first.to_image(), expected)).mean) < 5
+
+
+def test_crop_variable_rate_capture(tmp_dir):
+    """录屏的短帧间隔不能被舍入到同一个编码时间戳。"""
+    source = tmp_dir / "capture.mp4"
+    clock = Fraction(1, 30000)
+    ticks = [0, 1001, 12010, 16013, 17014, 17514, 18015, 19016, 20017, 21018]
+    pixels = np.zeros((64, 96, 3), dtype=np.uint8)
+    with av.open(str(source), "w") as container:
+        stream = container.add_stream("libx264", rate=Fraction(30000, 1001))
+        stream.width, stream.height = 96, 64
+        stream.codec_context.time_base = clock
+        stream.options = {"bf": "0"}
+        for tick in ticks:
+            frame = av.VideoFrame.from_ndarray(pixels, format="rgb24")
+            frame.time_base = clock
+            frame.pts = tick
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+
+    selection = CropSelection(CropRect(0, 0, 96, 64), 0, 0.65)
+    result = crop_video(source, selection, out_dir=tmp_dir)
+    with av.open(str(result.first_output)) as output:
+        times = [frame.pts * frame.time_base for frame in output.decode(video=0)]
+    assert times == [tick * clock for tick in ticks if tick < 19500]
 
 
 def test_image_crop_orientation_alpha_and_collision(tmp_dir):
